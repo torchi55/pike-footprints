@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PIKE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background-color: #06070e;
+    background-image: radial-gradient(circle, rgba(188,202,228,0.38) 0.9px, transparent 0.9px);
+    background-size: 9px 9px;
+  }
+
+  canvas {
+    position: absolute; top: 0; left: 0;
+    width: 100%; height: 100%;
+    z-index: 2; pointer-events: none;
+  }
+
+  .vignette {
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+    background: radial-gradient(ellipse at 50% 50%,
+      transparent 30%, rgba(3,4,10,0.82) 100%);
+    z-index: 3; pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) { canvas { display: none; } }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div class="vignette"></div>
+
+<script>
+'use strict';
+
+if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  throw new Error('reduced-motion');
+}
+
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+let W = 0, H = 0;
+
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', () => { resize(); buildPikeMask(); });
+
+// ══════════════════════════════════════════════════
+//  DOT GRID
+// ══════════════════════════════════════════════════
+const SPACING = 9;
+const ORIGIN  = 4.5;
+const BASE_R  = 0.9;
+
+// ══════════════════════════════════════════════════
+//  THREE-TOED T-REX FOOTPRINT
+// ══════════════════════════════════════════════════
+const S35 = Math.sin(35 * Math.PI / 180);
+const C35 = Math.cos(35 * Math.PI / 180);
+
+function toeSeg(dx, dy) {
+  return [
+    [ dx*28,  dy*28,  20, 20 ],
+    [ dx*56,  dy*56,  16, 16 ],
+    [ dx*84,  dy*84,  12, 12 ],
+    [ dx*112, dy*112,  7, 13 ],
+  ];
+}
+
+const FOOT = [
+  [  0,   0,  56, 46 ],
+  [  0,  48,  24, 18 ],
+  ...toeSeg( 0,    -1  ),
+  ...toeSeg(-S35, -C35),
+  ...toeSeg( S35, -C35),
+];
+
+function footDepth(lx, ly, scale) {
+  const ilx = lx / scale, ily = ly / scale;
+  let best = 0;
+  for (const [cx, cy, rx, ry] of FOOT) {
+    const d = ((ilx - cx) / rx) ** 2 + ((ily - cy) / ry) ** 2;
+    if (d < 1) best = Math.max(best, 1 - Math.sqrt(d));
+  }
+  return best;
+}
+
+function toLocal(gx, gy, fx, fy, angle, isLeft) {
+  const dx = gx - fx, dy = gy - fy;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  let lx =  dx * c + dy * s;
+  const ly = -dx * s + dy * c;
+  if (isLeft) lx = -lx;
+  return [lx, ly];
+}
+
+// ══════════════════════════════════════════════════
+//  DINOSAUR BODY GHOST
+// ══════════════════════════════════════════════════
+const BODY_RAW = [
+  [   0,    0,  46,  32 ],
+  [   0,  -28,  36,  38 ],
+  [   0,  -58,  28,  28 ],
+  [   0,  -78,  20,  20 ],
+  [   0,  -94,  13,  16 ],
+  [   0, -112,  19,  15 ],
+  [   0, -130,  11,  13 ],
+  [   0, -144,   5,   9 ],
+  [   0,   32,  34,  26 ],
+  [   0,   62,  20,  20 ],
+  [   0,   92,  10,  16 ],
+  [   0,  116,   4,  10 ],
+  [  30,  -64,   9,  13 ],
+  [  42,  -76,   5,   7 ],
+  [ -30,  -64,   9,  13 ],
+  [ -42,  -76,   5,   7 ],
+  [  30,   10,  14,  22 ],
+  [ -30,   10,  14,  22 ],
+];
+
+const BODY_SCALE = 1.55;
+const BODY_W = 300, BODY_H = 580, BODY_OX = 150, BODY_OY = 265;
+
+let ghostCanvas;
+function prebakeGhost() {
+  const tmp = document.createElement('canvas');
+  tmp.width = BODY_W; tmp.height = BODY_H;
+  const tc = tmp.getContext('2d');
+  tc.save();
+  tc.translate(BODY_OX, BODY_OY);
+  tc.scale(BODY_SCALE, BODY_SCALE);
+  tc.fillStyle = '#d0daf0';
+  for (const [cx, cy, rx, ry] of BODY_RAW) {
+    tc.beginPath();
+    tc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    tc.fill();
+  }
+  tc.restore();
+
+  ghostCanvas = document.createElement('canvas');
+  ghostCanvas.width = BODY_W; ghostCanvas.height = BODY_H;
+  const gc = ghostCanvas.getContext('2d');
+  gc.filter = 'blur(22px)';
+  gc.drawImage(tmp, 0, 0);
+  gc.filter = 'none';
+}
+prebakeGhost();
+
+// ══════════════════════════════════════════════════
+//  PIKE — halftone dot mask (built after fonts load)
+// ══════════════════════════════════════════════════
+let pikeDots  = [];
+let pikeFrame = 0;
+
+function buildPikeMask() {
+  if (!W || !H) return;
+  const off = document.createElement('canvas');
+  off.width = W; off.height = H;
+  const oc = off.getContext('2d');
+  const fontSize = Math.round(Math.min(W * 0.28, 220));
+  oc.font = `${fontSize}px 'Bebas Neue', 'Arial Black', sans-serif`;
+  oc.textAlign    = 'center';
+  oc.textBaseline = 'middle';
+  oc.fillStyle    = '#fff';
+  oc.fillText('PIKE', W / 2, H / 2);
+
+  const data = oc.getImageData(0, 0, W, H).data;
+
+  // Sample a circle of radius r around (ix,iy); return fraction of pixels inside the letter.
+  // Higher = deeper interior, lower = near the edge.
+  function sampleDepth(ix, iy) {
+    const r = 14;
+    let inside = 0, total = 0;
+    for (let dx = -r; dx <= r; dx += 3) {
+      for (let dy = -r; dy <= r; dy += 3) {
+        if (dx * dx + dy * dy > r * r) continue;
+        total++;
+        const nx = ix + dx, ny = iy + dy;
+        if (nx >= 0 && nx < W && ny >= 0 && ny < H &&
+            data[(ny * W + nx) * 4 + 3] > 64) inside++;
+      }
+    }
+    return inside / total;
+  }
+
+  pikeDots = [];
+  const iMax = Math.ceil((W - ORIGIN) / SPACING);
+  const jMax = Math.ceil((H - ORIGIN) / SPACING);
+  for (let i = 0; i <= iMax; i++) {
+    for (let j = 0; j <= jMax; j++) {
+      const gx = ORIGIN + i * SPACING;
+      const gy = ORIGIN + j * SPACING;
+      if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+      const ix = Math.round(gx), iy = Math.round(gy);
+      if (data[(iy * W + ix) * 4 + 3] > 64) {
+        pikeDots.push({ gx, gy, depth: sampleDepth(ix, iy) });
+      }
+    }
+  }
+}
+
+const PIKE_DEPTH_THRESH = 0.58; // above = interior, below = edge
+
+function drawPike() {
+  pikeFrame++;
+  ctx.fillStyle = '#ff3d00';
+
+  // Interior dots — constant solid red, one batch
+  const cR = BASE_R + 1.1;
+  ctx.globalAlpha = 0.76;
+  ctx.beginPath();
+  for (const { gx, gy, depth } of pikeDots) {
+    if (depth < PIKE_DEPTH_THRESH) continue;
+    ctx.moveTo(gx + cR, gy);
+    ctx.arc(gx, gy, cR, 0, Math.PI * 2);
+  }
+  ctx.fill();
+
+  // Edge dots — slow horizontal traveling wave, drawn individually
+  for (const { gx, gy, depth } of pikeDots) {
+    if (depth >= PIKE_DEPTH_THRESH) continue;
+    // Wave travels left→right; low spatial freq so it rolls across letters slowly
+    const wave  = (1 + Math.sin(pikeFrame * 0.025 - gx * 0.013)) * 0.5; // 0..1
+    const alpha = 0.16 + wave * 0.46;
+    const dotR  = BASE_R + 0.2 + wave * 2.2;
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.moveTo(gx + dotR, gy);
+    ctx.arc(gx, gy, dotR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.globalAlpha = 1;
+}
+
+// ══════════════════════════════════════════════════
+//  SCREEN SHAKE
+// ══════════════════════════════════════════════════
+let shakeX = 0, shakeY = 0;
+
+function triggerShake(mag) {
+  const a = Math.random() * Math.PI * 2;
+  shakeX += Math.cos(a) * mag;
+  shakeY += Math.sin(a) * mag;
+}
+
+// ══════════════════════════════════════════════════
+//  FOOTPRINTS
+// ══════════════════════════════════════════════════
+const FOOT_R_BASE = 130;
+const MAX_BOOST   = 4.6;
+const FADE_IN     = 24;
+const HOLD_BASE   = 330;
+const FADE_OUT    = 62;
+
+const footprints = [];
+
+function addFootprint(x, y, angle, isLeft, scale) {
+  const fr = FOOT_R_BASE * scale;
+  const dots = [];
+  const i0 = Math.floor((x - fr - ORIGIN) / SPACING);
+  const i1 = Math.ceil ((x + fr - ORIGIN) / SPACING);
+  const j0 = Math.floor((y - fr - ORIGIN) / SPACING);
+  const j1 = Math.ceil ((y + fr - ORIGIN) / SPACING);
+  for (let i = i0; i <= i1; i++) {
+    for (let j = j0; j <= j1; j++) {
+      const gx    = ORIGIN + i * SPACING;
+      const gy    = ORIGIN + j * SPACING;
+      const depth = footDepth(...toLocal(gx, gy, x, y, angle, isLeft), scale);
+      if (depth > 0) dots.push({ gx, gy, depth });
+    }
+  }
+  const hold = Math.round(HOLD_BASE * (0.75 + scale * 0.35));
+  footprints.push({ dots, alpha: 0, state: 'fadein', frame: 0, hold });
+}
+
+function stepFootprints() {
+  for (let i = footprints.length - 1; i >= 0; i--) {
+    const fp = footprints[i];
+    fp.frame++;
+    if (fp.state === 'fadein') {
+      const t  = fp.frame / FADE_IN;
+      fp.alpha = t * t * (3 - 2 * t);
+      if (fp.frame >= FADE_IN) { fp.state = 'hold'; fp.frame = 0; }
+    } else if (fp.state === 'hold') {
+      fp.alpha = 1;
+      if (fp.frame >= fp.hold) { fp.state = 'fadeout'; fp.frame = 0; }
+    } else {
+      const t  = fp.frame / FADE_OUT;
+      fp.alpha = 1 - t * t;
+      if (fp.alpha <= 0) footprints.splice(i, 1);
+    }
+  }
+}
+
+// ══════════════════════════════════════════════════
+//  PULSES
+// ══════════════════════════════════════════════════
+const PULSE_R_BASE = 108;
+const PULSE_DT     = 65;
+const pulses = [];
+
+function addPulse(x, y, scale) {
+  pulses.push({ x, y, t: 0, r: PULSE_R_BASE * scale });
+}
+function stepPulses() {
+  for (let i = pulses.length - 1; i >= 0; i--) {
+    if (++pulses[i].t >= PULSE_DT) pulses.splice(i, 1);
+  }
+}
+
+// ══════════════════════════════════════════════════
+//  WALKERS — free roam, torus wrap
+// ══════════════════════════════════════════════════
+const STRIDE_BASE = 62;
+const TURN_RATE   = 0.010;
+const WRAP_PAD    = 220;   // walk this far off-screen before wrapping
+const NUM_WALKERS = 6;
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+
+function angleDiff(from, to) {
+  let d = (to - from) % (Math.PI * 2);
+  if (d >  Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function newWalker() {
+  const angle = rand(0, Math.PI * 2);
+  const scale = rand(0.60, 1.50);
+  return {
+    x:              rand(0.1, 0.9) * (W || innerWidth),
+    y:              rand(0.1, 0.9) * (H || innerHeight),
+    angle,
+    targetAngle:    angle,
+    speed:          rand(0.45, 0.78) * (0.7 + scale * 0.35),
+    footScale:      scale,
+    stride:         STRIDE_BASE * scale,
+    stepDist:       rand(105, 155) * scale,
+    traveled:       rand(0, 100),
+    stepIndex:      Math.floor(Math.random() * 2),
+    targetTimer:    0,
+    targetDuration: rand(260, 500),
+  };
+}
+
+const walkers = Array.from({ length: NUM_WALKERS }, newWalker);
+
+function stepWalkers() {
+  for (const w of walkers) {
+    w.targetTimer++;
+
+    // No edge avoidance — pick a new wander target periodically
+    if (w.targetTimer >= w.targetDuration) {
+      w.targetAngle    = w.angle + rand(-Math.PI * 0.55, Math.PI * 0.55);
+      w.targetDuration = rand(260, 520);
+      w.targetTimer    = 0;
+    }
+
+    const diff = angleDiff(w.angle, w.targetAngle);
+    w.angle += Math.sign(diff) * Math.min(Math.abs(diff), TURN_RATE);
+
+    w.x += Math.cos(w.angle) * w.speed;
+    w.y += Math.sin(w.angle) * w.speed;
+    w.traveled += w.speed;
+
+    // Torus wrap — walk off one edge, reappear on the other
+    if (w.x < -WRAP_PAD)    w.x += W + WRAP_PAD * 2;
+    if (w.x > W + WRAP_PAD) w.x -= W + WRAP_PAD * 2;
+    if (w.y < -WRAP_PAD)    w.y += H + WRAP_PAD * 2;
+    if (w.y > H + WRAP_PAD) w.y -= H + WRAP_PAD * 2;
+
+    if (w.traveled >= w.stepDist) {
+      w.traveled      = 0;
+      const isLeft    = w.stepIndex++ % 2 === 0;
+      const perp      = w.angle - Math.PI / 2;
+      const side      = isLeft ? -1 : 1;
+      const fx        = w.x + Math.cos(perp) * w.stride * side;
+      const fy        = w.y + Math.sin(perp) * w.stride * side;
+      addFootprint(fx, fy, w.angle + Math.PI / 2, isLeft, w.footScale);
+      addPulse(fx, fy, w.footScale);
+      triggerShake(w.footScale * 5.5);
+    }
+  }
+}
+
+// ══════════════════════════════════════════════════
+//  DRAW
+// ══════════════════════════════════════════════════
+function drawGhosts() {
+  for (const w of walkers) {
+    ctx.save();
+    ctx.globalAlpha = 0.13;
+    ctx.translate(w.x, w.y);
+    ctx.rotate(w.angle + Math.PI / 2);
+    ctx.scale(w.footScale, w.footScale);
+    ctx.drawImage(ghostCanvas, -BODY_OX, -BODY_OY);
+    ctx.restore();
+  }
+}
+
+function drawDots() {
+  ctx.fillStyle = '#d8e4f8';
+
+  for (const fp of footprints) {
+    if (fp.alpha <= 0) continue;
+    for (const { gx, gy, depth } of fp.dots) {
+      const boost = fp.alpha * depth;
+      ctx.globalAlpha = 0.38 + boost * 0.62;
+      ctx.beginPath();
+      ctx.arc(gx, gy, BASE_R + boost * MAX_BOOST, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  for (const p of pulses) {
+    const factor = Math.pow(1 - p.t / PULSE_DT, 0.48);
+    const i0 = Math.floor((p.x - p.r - ORIGIN) / SPACING);
+    const i1 = Math.ceil ((p.x + p.r - ORIGIN) / SPACING);
+    const j0 = Math.floor((p.y - p.r - ORIGIN) / SPACING);
+    const j1 = Math.ceil ((p.y + p.r - ORIGIN) / SPACING);
+    for (let i = i0; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        const gx   = ORIGIN + i * SPACING;
+        const gy   = ORIGIN + j * SPACING;
+        const dist = Math.hypot(gx - p.x, gy - p.y);
+        if (dist > p.r) continue;
+        const prox = 1 - dist / p.r;
+        ctx.globalAlpha = 0.30 + factor * prox * 0.70;
+        ctx.beginPath();
+        ctx.arc(gx, gy, BASE_R + factor * prox * 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  ctx.globalAlpha = 1;
+}
+
+// ══════════════════════════════════════════════════
+//  LOOP
+// ══════════════════════════════════════════════════
+function loop() {
+  shakeX *= 0.68;
+  shakeY *= 0.68;
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(Math.round(shakeX), Math.round(shakeY));
+
+  stepWalkers();
+  stepFootprints();
+  stepPulses();
+  drawGhosts();
+  drawPike();
+  drawDots();
+
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+
+document.fonts.ready.then(() => {
+  buildPikeMask();
+  loop();
+});
+</script>
+</body>
+</html>
