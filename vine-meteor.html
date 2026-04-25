@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PIKE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  width: 100vw; height: 100vh; overflow: hidden;
+  background-color: #06070e;
+  background-image: radial-gradient(circle, rgba(188,202,228,0.38) 0.9px, transparent 0.9px);
+  background-size: 9px 9px;
+}
+canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+.vignette {
+  position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+  background: radial-gradient(ellipse at 50% 50%, transparent 30%, rgba(3,4,10,0.85) 100%);
+  z-index: 3; pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) { canvas { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="vignette"></div>
+<script>
+'use strict';
+if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) throw new Error('reduced-motion');
+
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+let W = 0, H = 0;
+
+function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+resize();
+window.addEventListener('resize', () => { resize(); buildPikeMask(); });
+
+const SPACING = 9, ORIGIN = 4.5, BASE_R = 0.9;
+function rand(a, b) { return a + Math.random() * (b - a); }
+
+// ══════════════════════════════════════════════════
+//  PIKE — halftone dot mask (identical to footprints)
+// ══════════════════════════════════════════════════
+let pikeDots = [], pikeFrame = 0;
+
+function buildPikeMask() {
+  if (!W || !H) return;
+  const off = document.createElement('canvas');
+  off.width = W; off.height = H;
+  const oc = off.getContext('2d');
+  const fs = Math.round(Math.min(W * 0.28, 220));
+  oc.font = `${fs}px 'Bebas Neue', 'Arial Black', sans-serif`;
+  oc.textAlign = 'center'; oc.textBaseline = 'middle';
+  oc.fillStyle = '#fff';
+  oc.fillText('PIKE', W / 2, H / 2);
+  const data = oc.getImageData(0, 0, W, H).data;
+
+  function sampleDepth(ix, iy) {
+    const r = 14; let ins = 0, tot = 0;
+    for (let dx = -r; dx <= r; dx += 3)
+      for (let dy = -r; dy <= r; dy += 3) {
+        if (dx*dx + dy*dy > r*r) continue; tot++;
+        const nx = ix+dx, ny = iy+dy;
+        if (nx >= 0 && nx < W && ny >= 0 && ny < H && data[(ny*W+nx)*4+3] > 64) ins++;
+      }
+    return ins / tot;
+  }
+
+  pikeDots = [];
+  for (let i = 0; i <= Math.ceil((W-ORIGIN)/SPACING); i++)
+    for (let j = 0; j <= Math.ceil((H-ORIGIN)/SPACING); j++) {
+      const gx = ORIGIN+i*SPACING, gy = ORIGIN+j*SPACING;
+      if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+      const ix = Math.round(gx), iy = Math.round(gy);
+      if (data[(iy*W+ix)*4+3] > 64)
+        pikeDots.push({ gx, gy, depth: sampleDepth(ix, iy) });
+    }
+}
+
+const PDTHR = 0.58;
+function drawPike() {
+  pikeFrame++;
+  ctx.fillStyle = '#ff3d00';
+  const cR = BASE_R + 1.1;
+  ctx.globalAlpha = 0.76;
+  ctx.beginPath();
+  for (const { gx, gy, depth } of pikeDots) {
+    if (depth < PDTHR) continue;
+    ctx.moveTo(gx+cR, gy); ctx.arc(gx, gy, cR, 0, Math.PI*2);
+  }
+  ctx.fill();
+  for (const { gx, gy, depth } of pikeDots) {
+    if (depth >= PDTHR) continue;
+    const w = (1 + Math.sin(pikeFrame*0.025 - gx*0.013)) * 0.5;
+    ctx.globalAlpha = 0.16 + w*0.46;
+    const dr = BASE_R + 0.2 + w*2.2;
+    ctx.beginPath(); ctx.moveTo(gx+dr, gy); ctx.arc(gx, gy, dr, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ══════════════════════════════════════════════════
+//  VINE SYSTEM
+// ══════════════════════════════════════════════════
+// Influence radius (px) per branch generation — trunk is thickest
+const VINE_IR = [15, 10.5, 7, 4.5];
+const VINE_MAX    = 3;
+const VINE_GROW_F = 210;   // frames to fully grow
+const VINE_FADE_F = 150;   // frames to fade out
+
+let vines = [], vineSpawnCd = 80;
+
+function genVineSegs(sx, sy) {
+  const segs = []; let seq = 0;
+
+  function grow(x, y, angle, gen, len) {
+    if (gen > 3 || len < 22) return;
+    const step = 11, n = Math.floor(len / step);
+    let cx = x, cy = y, ca = angle;
+    for (let i = 0; i < n; i++) {
+      ca += rand(-0.13, 0.13);
+      const nx = cx + Math.cos(ca)*step, ny = cy + Math.sin(ca)*step;
+      segs.push({ x0: cx, y0: cy, x1: nx, y1: ny, gen, seq: seq++ });
+      // Random side branches during growth
+      if (gen < 3 && Math.random() < 0.17) {
+        const d = Math.random() < 0.5 ? 1 : -1;
+        grow(nx, ny, ca + d*rand(0.45, 0.90), gen+1, len*rand(0.38, 0.58));
+      }
+      cx = nx; cy = ny;
+    }
+    // Fork at end of each non-leaf segment
+    if (gen < 2) {
+      if (Math.random() < 0.55) grow(cx, cy, ca+rand(0.22, 0.58), gen+1, len*rand(0.50, 0.72));
+      if (Math.random() < 0.40) grow(cx, cy, ca-rand(0.22, 0.58), gen+1, len*rand(0.42, 0.62));
+    }
+  }
+
+  // Primary direction: downward with spread
+  grow(sx, sy, Math.PI/2 + rand(-0.55, 0.55), 0, rand(200, 330));
+  return segs;
+}
+
+function buildVineDots(segs) {
+  const dots = [], seen = new Set(), total = segs.length;
+  for (const { x0, y0, x1, y1, gen, seq } of segs) {
+    const ir = VINE_IR[Math.min(gen, VINE_IR.length-1)];
+    const dx = x1-x0, dy = y1-y0;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 5));
+    for (let t = 0; t <= steps; t++) {
+      const f = t/steps, px = x0+dx*f, py = y0+dy*f;
+      const i0 = Math.floor((px-ir-ORIGIN)/SPACING);
+      const i1 = Math.ceil ((px+ir-ORIGIN)/SPACING);
+      const j0 = Math.floor((py-ir-ORIGIN)/SPACING);
+      const j1 = Math.ceil ((py+ir-ORIGIN)/SPACING);
+      for (let i = i0; i <= i1; i++)
+        for (let j = j0; j <= j1; j++) {
+          const key = i*65536 + j;
+          if (seen.has(key)) continue;
+          const gx = ORIGIN+i*SPACING, gy = ORIGIN+j*SPACING;
+          const dist = Math.hypot(gx-px, gy-py);
+          if (dist > ir) continue;
+          seen.add(key);
+          dots.push({ gx, gy, depth: 1-dist/ir, sf: seq/Math.max(1,total-1), gen });
+        }
+    }
+  }
+  return dots;
+}
+
+function spawnVine() {
+  const sx = rand(W*0.05, W*0.95), sy = rand(-35, H*0.28);
+  const segs = genVineSegs(sx, sy);
+  vines.push({
+    dots: buildVineDots(segs),
+    state: 'grow', frame: 0, alpha: 0, gp: 0,
+    hold: Math.floor(rand(300, 580))
+  });
+}
+
+function stepVines() {
+  if (vines.length < VINE_MAX && --vineSpawnCd <= 0) {
+    spawnVine();
+    vineSpawnCd = Math.floor(rand(150, 250));
+  }
+  for (let i = vines.length-1; i >= 0; i--) {
+    const v = vines[i]; v.frame++;
+    if (v.state === 'grow') {
+      v.gp = Math.min(1, v.frame/VINE_GROW_F);
+      v.alpha = v.gp;
+      if (v.frame >= VINE_GROW_F) { v.state = 'hold'; v.frame = 0; }
+    } else if (v.state === 'hold') {
+      v.alpha = 1; v.gp = 1;
+      if (v.frame >= v.hold) { v.state = 'fade'; v.frame = 0; }
+    } else {
+      v.alpha = 1 - v.frame/VINE_FADE_F;
+      if (v.alpha <= 0) vines.splice(i, 1);
+    }
+  }
+}
+
+function drawVines() {
+  for (const v of vines) {
+    if (v.alpha <= 0) continue;
+    ctx.fillStyle = '#28c41a';
+
+    // Thick interior dots — solid, higher alpha
+    ctx.globalAlpha = v.alpha * 0.88;
+    ctx.beginPath();
+    for (const { gx, gy, depth, sf, gen } of v.dots) {
+      if (sf > v.gp || depth < 0.45) continue;
+      const r = BASE_R + depth*(3.8 - gen*0.75);
+      ctx.moveTo(gx+r, gy); ctx.arc(gx, gy, r, 0, Math.PI*2);
+    }
+    ctx.fill();
+
+    // Thin edge dots — softer
+    ctx.globalAlpha = v.alpha * 0.40;
+    ctx.beginPath();
+    for (const { gx, gy, depth, sf, gen } of v.dots) {
+      if (sf > v.gp || depth >= 0.45) continue;
+      const r = BASE_R + depth*(1.8 - gen*0.28);
+      ctx.moveTo(gx+r, gy); ctx.arc(gx, gy, r, 0, Math.PI*2);
+    }
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ══════════════════════════════════════════════════
+//  METEOR SYSTEM
+// ══════════════════════════════════════════════════
+const METEOR_TRAIL_MAX = 88;
+let meteors = [], meteorCd = Math.floor(rand(200, 420));
+
+function meteorColor(frac) {
+  if (frac >= 0.82) {
+    const t = (frac-0.82)/0.18;
+    return [255, Math.floor(220+t*35), Math.floor(t*210)];  // white-hot core
+  }
+  if (frac >= 0.55) {
+    const t = (frac-0.55)/0.27;
+    return [255, Math.floor(65+t*155), 0];                  // yellow-orange
+  }
+  if (frac >= 0.22) {
+    const t = (frac-0.22)/0.33;
+    return [255, Math.floor(t*65), 0];                      // red-orange to red
+  }
+  const t = frac/0.22;
+  return [Math.floor(75+t*180), 0, 0];                      // dark red tail
+}
+
+function spawnMeteor() {
+  // Mostly horizontal, slight downward drift, enters from either side
+  const leftToRight = Math.random() < 0.5;
+  const angle = (leftToRight ? 0 : Math.PI) + rand(-Math.PI/6, Math.PI/6);
+  const speed = rand(12, 19);
+  const vx = Math.cos(angle)*speed;
+  const vy = Math.sin(angle)*speed + rand(-1.5, 3.5);
+  const x  = leftToRight ? -220 : W+220;
+  const y  = rand(H*0.06, H*0.80);
+  meteors.push({ x, y, vx, vy, trail: [], size: rand(42, 64), draining: false });
+}
+
+function stepMeteors() {
+  if (--meteorCd <= 0) {
+    spawnMeteor();
+    meteorCd = Math.floor(rand(600, 1200)); // 10–20 s at 60fps
+  }
+  for (let i = meteors.length-1; i >= 0; i--) {
+    const m = meteors[i];
+    if (!m.draining) {
+      m.trail.unshift([m.x, m.y]);
+      if (m.trail.length > METEOR_TRAIL_MAX) m.trail.pop();
+      m.x += m.vx; m.y += m.vy;
+      if (m.x < -520 || m.x > W+520 || m.y < -520 || m.y > H+520) m.draining = true;
+    } else {
+      if (m.trail.length > 0) m.trail.pop();
+      else meteors.splice(i, 1);
+    }
+  }
+}
+
+function drawMeteors() {
+  for (const m of meteors) {
+    const n = m.trail.length;
+    if (n === 0) continue;
+    // Draw tail-to-head so head renders on top
+    for (let t = n-1; t >= 0; t--) {
+      const [tx, ty] = m.trail[t];
+      const frac = 1 - t / Math.max(1, METEOR_TRAIL_MAX-1); // 0=tail, 1=core
+      const ir   = 9 + frac*frac * m.size * 1.45;
+
+      // Skip off-screen trail points
+      if (tx+ir < 0 || tx-ir > W || ty+ir < 0 || ty-ir > H) continue;
+
+      const [cr, cg, cb] = meteorColor(frac);
+      ctx.fillStyle  = `rgb(${cr},${cg},${cb})`;
+      ctx.globalAlpha = 0.20 + frac*0.80;
+      ctx.beginPath();
+
+      const i0 = Math.floor((tx-ir-ORIGIN)/SPACING);
+      const i1 = Math.ceil ((tx+ir-ORIGIN)/SPACING);
+      const j0 = Math.floor((ty-ir-ORIGIN)/SPACING);
+      const j1 = Math.ceil ((ty+ir-ORIGIN)/SPACING);
+      for (let i = i0; i <= i1; i++)
+        for (let j = j0; j <= j1; j++) {
+          const gx = ORIGIN+i*SPACING, gy = ORIGIN+j*SPACING;
+          const dist = Math.hypot(gx-tx, gy-ty);
+          if (dist > ir) continue;
+          const d = 1 - dist/ir;
+          const r = BASE_R + d*(3.2 + frac*5.8);
+          ctx.moveTo(gx+r, gy); ctx.arc(gx, gy, r, 0, Math.PI*2);
+        }
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ══════════════════════════════════════════════════
+//  LOOP
+// ══════════════════════════════════════════════════
+function loop() {
+  ctx.clearRect(0, 0, W, H);
+  stepVines();
+  stepMeteors();
+  drawVines();    // green vines behind PIKE
+  drawPike();     // orange PIKE on top of vines
+  drawMeteors();  // fiery meteors over everything
+  requestAnimationFrame(loop);
+}
+
+document.fonts.ready.then(() => {
+  buildPikeMask();
+  loop();
+});
+</script>
+</body>
+</html>
